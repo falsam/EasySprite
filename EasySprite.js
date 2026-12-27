@@ -1,32 +1,171 @@
 /**
 *EasySprite.js by falsam
 * 
-* Version 	: 2.0.1
+* Version 	: 2.1.0
 *
 * Released under The MIT License (MIT)
 *
-* Create		: 01 Juin 2015
-* Last Update 	: 14 Février 2023
+* Create	: 01 Juin 2015
+* Update 	: 27 Decembre 2026
 * Xbox 360 & Xbox One gamepad support by Jérôme MARICHEZ
 *
+* 2.1.0 : plusieurs ecrans independants sur la meme page.
+* Chaque openScreen() cree (ou reutilise) une instance d'ecran
+* avec son canvas, son contexte, sa souris et ses sprites.
+* L'API globale historique est conservee : les fonctions globales
+* agissent sur l'ecran courant, et un sprite est toujours dessine
+* sur l'ecran ou il a ete cree. openScreen() renvoie aussi
+* l'instance, utilisable directement : var screen = openScreen(...);
+* screen.clearScreen(...); screen.displayText(...); etc.
+* useScreen(id) ou screen.activate() change l'ecran courant.
 */
 (function () {
 	"use strict";
 
-	var game = [];
+	// Multi-screen support (2.1.0)
+	// Each canvas id owns an independent screen instance: its own context,
+	// size, mouse state and clickable sprites. `game` always points to the
+	// current screen, so the historical global functions keep working and
+	// act on the current screen. A sprite remembers the screen where it was
+	// created and is always drawn there.
+	var screens = {};
 
-	// Default value
-	game.canvas = "game";
-	game.initkeyboard = false;
-	game.initgamepad = false;
-	game.initmouse = false;
-	game.mousehide = false;
-	game.TO_RADIANS = Math.PI / 180;
-	game.lastCalledTime = 0;
-	game.fps = 0;
-	game.fpsCount = 0;
-	game.inputs = []
-	game.key = {};
+	// Keyboard and gamepad are shared by every screen: there is only one
+	// keyboard and one gamepad, whatever the number of canvases.
+	var sharedKeyboard = {
+		_released: {},
+		_pressed: {},
+
+		isDown: function (keyCode) { return this._pressed[keyCode]; },
+
+		isReleased: function (keyCode) { return this._released[keyCode]; },
+
+		onKeydown: function (event) {
+			this._pressed[event.keyCode] = true;
+			delete this._released[event.keyCode];
+		},
+
+		onKeyup: function (event) {
+			this._released[event.keyCode] = true;
+			delete this._pressed[event.keyCode];
+		}
+	};
+	var sharedGamepad = { _pressed: null };
+	var keyboardInitialized = false;
+	var gamepadInitialized = false;
+	var gamepadConnected = false;
+	var gamepadMonitoring = false;
+	var lastDrawSprite = null;
+
+	// Create a fresh screen instance with its own state.
+	function createScreen(id) {
+		var screen = [];
+
+		// Default value
+		screen.canvas = id;
+		screen.element = null;
+		screen.x = 0;
+		screen.y = 0;
+		screen.width = 0;
+		screen.height = 0;
+		screen.context = null;
+		screen.initkeyboard = false;
+		screen.initgamepad = false;
+		screen.initmouse = false;
+		screen.mousehide = false;
+		screen.mouseX = -1;
+		screen.mouseY = -1;
+		screen.mousebutton = false;
+		screen.mousestate = false;
+		screen.TO_RADIANS = Math.PI / 180;
+		screen.lastCalledTime = 0;
+		screen.fps = 0;
+		screen.fpsCount = 0;
+		screen.inputs = [];
+		screen.key = sharedKeyboard;
+		screen.keypad = sharedGamepad;
+
+		attachScreenMethods(screen);
+		return screen;
+	}
+
+	// Run callback with `screen` as the current screen, then restore the
+	// previous current screen. If the callback itself switched to another
+	// screen (openScreen/useScreen), that choice is left in place.
+	function withScreen(screen, callback) {
+		if (!screen || screen === game) {
+			return callback();
+		}
+		var previous = game;
+		game = screen;
+		try {
+			return callback();
+		} finally {
+			if (game === screen) {
+				game = previous;
+			}
+		}
+	}
+
+	// Screen - Make an already opened screen the current screen.
+	// Accepts a screen instance or a canvas id. Returns the current screen.
+	function useScreen(screen) {
+		if (typeof screen === "string") {
+			screen = screens[screen];
+		}
+		if (screen) {
+			game = screen;
+		}
+		return game;
+	}
+
+	// Give a screen instance the API as methods bound to that screen:
+	// var screen = openScreen("game", 0, 0, 800, 600);
+	// screen.clearScreen("#000"); screen.displayText("Hi", 10, 20);
+	function attachScreenMethods(screen) {
+		var methods = {
+			FPS: FPS,
+			clearScreen: clearScreen,
+			screenWidth: screenWidth,
+			screenHeight: screenHeight,
+			centerScreen: centerScreen,
+			resizeScreen: resizeScreen,
+			debugScreen: debugScreen,
+			createSprite: createSprite,
+			loadSprite: loadSprite,
+			displaySprite: displaySprite,
+			scrollSprite: scrollSprite,
+			debugSprite: debugSprite,
+			startDrawing: startDrawing,
+			stopDrawing: stopDrawing,
+			displayText: displayText,
+			initMouse: initMouse,
+			mouseButton: mouseButton,
+			mouseState: mouseState,
+			mouseX: mouseX,
+			mouseY: mouseY,
+			initKeyboard: initKeyboard,
+			keyboardPushed: keyboardPushed,
+			keyboardReleased: keyboardReleased,
+			initGamepad: initGamepad,
+			keypadPushed: keypadPushed
+		};
+
+		Object.keys(methods).forEach(function (name) {
+			screen[name] = function () {
+				var args = arguments;
+				return withScreen(screen, function () {
+					return methods[name].apply(null, args);
+				});
+			};
+		});
+
+		// Make this screen the current screen for the global functions.
+		screen.activate = function () { return useScreen(screen); };
+	}
+
+	// Default current screen, as before openScreen() is called.
+	var game = createScreen("game");
 
 	function loadFailure() {
 		alert("'" + this.name + "' failed to load.");
@@ -74,15 +213,27 @@
 			selector.height = height;
 		}
 
-		// Record canvas setup
-		game.canvas = id;
-		game.x = x;
-		game.y = y;
-		game.width = width;
-		game.height = height;
-		game.context = selector.getContext('2d');
+		// Each canvas id owns an independent screen instance.
+		// Reopening the same id reuses its instance (mouse, sprites...).
+		var screen = screens[id];
+		if (!screen) {
+			screen = createScreen(id);
+			screens[id] = screen;
+		}
 
-		return game;
+		// Record canvas setup
+		screen.canvas = id;
+		screen.element = selector;
+		screen.x = x;
+		screen.y = y;
+		screen.width = width;
+		screen.height = height;
+		screen.context = selector.getContext('2d');
+
+		// The opened screen becomes the current screen.
+		game = screen;
+
+		return screen;
 	}
 
 	// Screen - Clear the whole screen with the specified color.
@@ -99,13 +250,21 @@
 
 	// Screen - Center Screen (Disable)
 	function centerScreen() {
-		var canvas = document.getElementById(game.canvas);
-		canvas.style = "display: block; margin: 0 auto;";
+		var canvas = game.element || document.getElementById(game.canvas);
+		if (!canvas) { return; }
+		canvas.style.display = "block";
+		canvas.style.marginLeft = "auto";
+		canvas.style.marginRight = "auto";
 	}
 
 	// resizeScreen
 	function resizeScreen(center) {
-		var canvas = document.getElementById(game.canvas);
+		var screen = game;
+		var canvas = screen.element || document.getElementById(screen.canvas);
+		if (!canvas) { return; }
+
+		if (center !== void 0) { screen.resizeCenter = center; }
+
 		var canvasRatio = canvas.height / canvas.width;
 		var windowRatio = window.innerHeight / window.innerWidth;
 		var width;
@@ -122,7 +281,7 @@
 		canvas.style.width = width + 'px';
 		canvas.style.height = height + 'px';
 
-		if (center == true) {
+		if (screen.resizeCenter == true) {
 			var style = canvas.style;
 			style.marginLeft = "auto";
 			style.marginRight = "auto";
@@ -130,7 +289,14 @@
 			parentStyle.textAlign = "center";
 			parentStyle.width = "100%";
 		}
-		window.addEventListener('resize', resizeScreen, false);
+
+		// One resize listener per screen, bound to that screen.
+		if (!screen._resizeListening) {
+			screen._resizeListening = true;
+			window.addEventListener('resize', function () {
+				withScreen(screen, function () { resizeScreen(); });
+			}, false);
+		}
 	}
 
 	// SPRITE FEATURE	
@@ -207,6 +373,8 @@
 		if (onClick === void 0) { onClick = false; }
 
 		var sprite = new Sprite();
+		var screen = game;
+		sprite.screen = screen;
 		var image = new Image();
 		var canvas = document.createElement("canvas");
 		var context = canvas.getContext("2d");
@@ -219,6 +387,8 @@
 		//image = document.createElement("img");
 		//image.style.display = "none";
 		image.onload = function () {
+
+			sprite.load = true;
 
 			// Size
 			sprite.width = width;
@@ -234,10 +404,10 @@
 
 			// Callback
 			if (onReady != false) {
-				onReady(sprite);
+				withScreen(screen, function () { onReady(sprite); });
 			};
 			if (onClick != false) {
-				game.inputs[game.inputs.length] = sprite
+				screen.inputs[screen.inputs.length] = sprite
 				sprite.onClick = onClick;
 			};
 		};
@@ -255,9 +425,12 @@
 
 		var image = new Image();
 		var sprite = new Sprite();
+		var screen = game;
+		sprite.screen = screen;
 
 		function getWidthAndHeight() {
 			if (sprite.load == false) {
+				sprite.load = true;
 				sprite.clip.width = this.width;
 				sprite.clip.height = this.height;
 				sprite.width = this.width;
@@ -265,11 +438,11 @@
 				sprite.scale.width = this.width;
 				sprite.scale.height = this.height;
 				if (onReady != false) {
-					onReady(sprite);
+					withScreen(screen, function () { onReady(sprite); });
 				};
 
 				if (onClick != false) {
-					game.inputs[game.inputs.length] = sprite
+					screen.inputs[screen.inputs.length] = sprite
 					sprite.onClick = onClick;
 				};
 			}
@@ -285,7 +458,25 @@
 
 	// Sprite - Copy sprite
 	function copySprite(sprite) {
-		return Object.assign({}, sprite);
+		var copy = Object.assign({}, sprite);
+
+		// Nested objects must not be shared with the original sprite,
+		// otherwise moving/clipping the copy would alter the original.
+		["anchor", "rotate", "clip", "flip", "scale", "scroll", "velocity"].forEach(function (name) {
+			if (sprite[name]) {
+				copy[name] = Object.assign({}, sprite[name]);
+			}
+		});
+
+		copy.animations = [];
+		Object.keys(sprite.animations || {}).forEach(function (name) {
+			var item = sprite.animations[name];
+			var cloned = Object.assign([], item);
+			if (item.frame) { cloned.frame = item.frame.slice(); }
+			copy.animations[name] = cloned;
+		});
+
+		return copy;
 	}
 
 	// Sprite - Set opacity(0.0 et 1.0)
@@ -370,24 +561,28 @@
 		sprite.x = x;
 		sprite.y = y;
 
-		if (sprite.rotate.vAngle + sprite.rotate.angle > 360) {
-			sprite.rotate.vAngle -= 360;
+		if (sprite.rotate.relatif == true) {
+			sprite.rotate.vAngle += sprite.rotate.angle;	//Rotation relative
+		} else {
+			sprite.rotate.vAngle = sprite.rotate.angle;	//Rotation absolue
 		}
-
-		if (sprite.rotate.relatif = true) {
-			sprite.rotate.vAngle += sprite.rotate.angle;	//Rotation relative			
-		}
+		sprite.rotate.vAngle %= 360;
 
 		// Affichage du sprite - Show sprite
-		game.context.save();
+		// Always drawn on the screen where the sprite was created,
+		// whatever the current screen is.
+		var screen = (sprite.screen && sprite.screen.context) ? sprite.screen : game;
+		var context = screen.context;
 
-		game.context.globalAlpha = sprite.opacity;
-		game.context.translate(sprite.x, sprite.y);
-		game.context.rotate(sprite.rotate.vAngle * game.TO_RADIANS);
+		context.save();
 
-		game.context.scale(sprite.flip.h, sprite.flip.v);
+		context.globalAlpha = sprite.opacity;
+		context.translate(sprite.x, sprite.y);
+		context.rotate(sprite.rotate.vAngle * screen.TO_RADIANS);
 
-		game.context.drawImage(
+		context.scale(sprite.flip.h, sprite.flip.v);
+
+		context.drawImage(
 			sprite.image, // sprite sheet
 
 			//Source
@@ -403,7 +598,7 @@
 			sprite.scale.height
 		);
 
-		game.context.restore();
+		context.restore();
 	}
 
 	// Sprite - Remove from screen
@@ -476,24 +671,30 @@
 
 	// Sprite - Start drawing
 	function startDrawing(sprite) {
+		var screen = sprite.screen || game;
 		var context;
 
-		game.currentsprite = sprite;
+		screen.currentsprite = sprite;
 
-		game.currentdraw = document.createElement("canvas");
-		game.currentdraw.id = "temp";
-		game.currentdraw.width = sprite.width;
-		game.currentdraw.height = sprite.height;
-		context = game.currentdraw.getContext("2d");
+		sprite._drawCanvas = document.createElement("canvas");
+		sprite._drawCanvas.id = "temp";
+		sprite._drawCanvas.width = sprite.width;
+		sprite._drawCanvas.height = sprite.height;
+		screen.currentdraw = sprite._drawCanvas;
+		lastDrawSprite = sprite;
+
+		context = sprite._drawCanvas.getContext("2d");
 		context.drawImage(sprite.image, 0, 0);
 
 		return context;
 	}
 
 	// Sprite - Stop drawing
-	function stopDrawing() {
-		game.currentsprite.load = true;
-		game.currentsprite.image.src = game.currentdraw.toDataURL("image/png");
+	function stopDrawing(sprite) {
+		sprite = sprite || game.currentsprite || lastDrawSprite;
+		if (!sprite || !sprite._drawCanvas) { return; }
+		sprite.load = true;
+		sprite.image.src = sprite._drawCanvas.toDataURL("image/png");
 	}
 
 	// ANIMATION FEATURE
@@ -560,15 +761,21 @@
 
 	// TEXT & DEBUG FEATURE
 
-	// Text - Display text
-	function displayText(text, x, y, font, size, color) {
+	// Text - Display text on a given screen (private)
+	function displayTextOn(screen, text, x, y, font, size, color) {
 		if (font === void 0) { font = "Arial"; }
 		if (size === void 0) { size = 20; }
 		if (color === void 0) { color = "red"; }
+		if (!screen.context) { return; }
 
-		game.context.font = size.toString() + "px " + font;
-		game.context.fillStyle = color;
-		game.context.fillText(text, x, y);
+		screen.context.font = size.toString() + "px " + font;
+		screen.context.fillStyle = color;
+		screen.context.fillText(text, x, y);
+	}
+
+	// Text - Display text on the current screen
+	function displayText(text, x, y, font, size, color) {
+		displayTextOn(game, text, x, y, font, size, color);
 	}
 
 	// Sprite - Debug Sprite
@@ -577,20 +784,21 @@
 		var size = 20;
 		var color = "red";
 		var animation;
+		var screen = sprite.screen || game;
 
 		if (x === void (0)) { x = 20 };
 		if (y === void (0)) { y = 40 };
 
-		displayText("x/y: " + sprite.x + "/" + sprite.y, x, y, police, size, color);
-		displayText("width/height: " + sprite.width + "/" + sprite.height, x, y += 25, police, size, color);
-		displayText("scale width/height: " + sprite.scale.width + "/" + sprite.scale.height, x, y += 25, police, size, color);
-		displayText("clip x/y: " + sprite.clip.x + "/" + sprite.clip.y, x, y += 25, police, size, color);
-		displayText("clip width/height: " + sprite.clip.width + "/" + sprite.clip.height, x, y += 25, police, size, color);
-		displayText("rotation: " + sprite.rotate.vAngle, x, y += 25, police, size, color);
+		displayTextOn(screen, "x/y: " + sprite.x + "/" + sprite.y, x, y, police, size, color);
+		displayTextOn(screen, "width/height: " + sprite.width + "/" + sprite.height, x, y += 25, police, size, color);
+		displayTextOn(screen, "scale width/height: " + sprite.scale.width + "/" + sprite.scale.height, x, y += 25, police, size, color);
+		displayTextOn(screen, "clip x/y: " + sprite.clip.x + "/" + sprite.clip.y, x, y += 25, police, size, color);
+		displayTextOn(screen, "clip width/height: " + sprite.clip.width + "/" + sprite.clip.height, x, y += 25, police, size, color);
+		displayTextOn(screen, "rotation: " + sprite.rotate.vAngle, x, y += 25, police, size, color);
 		if (sprite.currentAnimation !== undefined) {
 			animation = sprite.currentAnimation
-			displayText("current animation: " + sprite.currentAnimation, x, y += 25, police, size, color);
-			displayText("current frame: " + sprite.animations[animation].frame[sprite.animations[animation].CurrentFrame], x, y += 25, police, size, color);
+			displayTextOn(screen, "current animation: " + sprite.currentAnimation, x, y += 25, police, size, color);
+			displayTextOn(screen, "current frame: " + sprite.animations[animation].frame[sprite.animations[animation].CurrentFrame], x, y += 25, police, size, color);
 		}
 	}
 
@@ -660,84 +868,76 @@
 
 	// Sound - Fade sound
 	function fadeSound(sound, fromVolume, toVolume, time) {
-		Sound.fade(fromVolume, toVolume, time);
+		sound.fade(fromVolume, toVolume, time);
 	}
 
 	// GamePad - Init GamePad (Xbox 360 / Xbox One) (Connection / Disconnection)
+	// Shared by every screen: one gamepad for the whole page.
 	function initGamepad() {
-		game.keypad = {
-			_pressed: {}
-		}
-		window.addEventListener("gamepadconnected", () => { 
-			game.initgamepad = true; 
+		game.initgamepad = true;
+		if (gamepadInitialized) { return; }
+		gamepadInitialized = true;
+
+		window.addEventListener("gamepadconnected", function () {
+			gamepadConnected = true;
 			monitorGamepad();
 		});
-		
-		window.addEventListener("gamepaddisconnected", () => {
-			game.initgamepad = false;
+
+		window.addEventListener("gamepaddisconnected", function () {
+			gamepadConnected = false;
 		});
 	}
 
 	// GamePad - Monitor GamePad (KeyPad Pressed Stored)
 	function monitorGamepad() {
-		setTimeout(() => {
-			const gp = navigator.getGamepads()[0];
-			gp.buttons.forEach((button, i) => {
-				if (button.pressed) {
-					game.keypad._pressed = i;
-				}
-			})
+		if (gamepadMonitoring) { return; }
+		gamepadMonitoring = true;
 
-			monitorGamepad();
-		}, 10)
+		setTimeout(function poll() {
+			var gp = navigator.getGamepads ? navigator.getGamepads()[0] : null;
+			if (gp && gp.buttons) {
+				gp.buttons.forEach(function (button, i) {
+					if (button.pressed) {
+						sharedGamepad._pressed = i;
+					}
+				});
+			}
+
+			setTimeout(poll, 10);
+		}, 10);
 	}
 
 	// Renvoie la touche du gamepad préssée
 	function keypadPushed(keypad) {
-		if (typeof game.keypad == "undefined") {
+		if (!gamepadInitialized) {
 			displayText("initGamePad() is not call", 10, 20, "system", 20, "rgba(255, 0, 0, 255)");
 			return false;
 		}
 
-		if (game.initgamepad == true) {
-			if (game.keypad._pressed == keypad) {
-				game.keypad._pressed = null;
+		if (gamepadConnected == true) {
+			if (sharedGamepad._pressed == keypad) {
+				sharedGamepad._pressed = null;
 				return true;
 			}
 		}
 	}
 
-	// KeyBoard - Init KeyBoard Events (Place after OpenScreen)  
+	// KeyBoard - Init KeyBoard Events (Place after OpenScreen)
+	// Shared by every screen: one keyboard for the whole page, and a
+	// single pair of listeners however many screens call initKeyboard().
 	function initKeyboard() {
-		game.key = {
-			_released: {},
-			_pressed: {},
-
-			isDown: function (keyCode) { return this._pressed[keyCode]; },
-
-			isReleased: function (keyCode) { return this._released[keyCode]; },
-
-			onKeydown: function (event) {
-				this._pressed[event.keyCode] = true;
-				delete this._released[event.keyCode];
-			},
-
-			onKeyup: function (event) {
-				this._released[event.keyCode] = true;
-				delete this._pressed[event.keyCode];
-			}
-		};
-
-		window.addEventListener('keyup', function (event) { game.key.onKeyup(event); }, false);
-		window.addEventListener('keydown', function (event) { game.key.onKeydown(event); }, false);
-
 		game.initkeyboard = true;
+		if (keyboardInitialized) { return; }
+		keyboardInitialized = true;
+
+		window.addEventListener('keyup', function (event) { sharedKeyboard.onKeyup(event); }, false);
+		window.addEventListener('keydown', function (event) { sharedKeyboard.onKeydown(event); }, false);
 	}
 
 	// KeyBoard - Renvoie la touche préssée
 	function keyboardPushed(key) {
-		if (game.initkeyboard == true) {
-			if (game.key.isDown(key) == true) return true;
+		if (keyboardInitialized == true) {
+			if (sharedKeyboard.isDown(key) == true) return true;
 		} else {
 			displayText("InitKeyboard() is not call", 10, 20, "system", 20, "rgba(255, 0, 0, 255)");
 		}
@@ -745,9 +945,9 @@
 
 	// KeyBoard - Renvoie la touche relachée
 	function keyboardReleased(key) {
-		if (game.initkeyboard == true) {
-			if (game.key.isReleased(key)) {
-				delete game.key._released[key];
+		if (keyboardInitialized == true) {
+			if (sharedKeyboard.isReleased(key)) {
+				delete sharedKeyboard._released[key];
 				return true
 			};
 		} else {
@@ -767,8 +967,8 @@
 			};
 		} else {
 			return {
-				x: (evt.targetTouches[0].pageX - rect.left) / scale,
-				y: (evt.targetTouches[0].pageY - rect.top) / scale
+				x: (evt.targetTouches[0].clientX - rect.left) / scale,
+				y: (evt.targetTouches[0].clientY - rect.top) / scale
 			}
 		}
 	}
@@ -786,76 +986,89 @@
 	}
 
 	function initMouse(hide) {
-		var Selector = document.getElementById(game.canvas), n;
+		var screen = game;
+		var Selector = screen.element || document.getElementById(screen.canvas);
+		if (!Selector) { return; }
 
 		if (hide === void 0) { hide = false; }
-		if (hide == true || game.mousehide == true) {
-			game.mousehide = true;
+		if (hide == true || screen.mousehide == true) {
+			screen.mousehide = true;
 			Selector.style.cursor = "none";
 		}
 
-		Selector.addEventListener("click", function (event) {
-			game.mousebutton = true;
+		// Listeners are attached once per screen and always run with
+		// that screen as the current screen.
+		if (screen.initmouse) { return; }
+		screen.initmouse = true;
 
-			var n = mouseCollision()
-			if (n && game.mousehide == false) {
-				game.inputs[n].onClick(game.inputs[n])
-			}
+		Selector.addEventListener("click", function (event) {
+			withScreen(screen, function () {
+				game.mousebutton = true;
+
+				var n = mouseCollision()
+				if (n && game.mousehide == false) {
+					game.inputs[n].onClick(game.inputs[n])
+				}
+			});
 		});
 
 		Selector.addEventListener("mousemove", function (event) {
-			var mousePos = getMousePos(Selector, event, "mousemove");
-			game.mouseX = mousePos.x;
-			game.mouseY = mousePos.y;
+			withScreen(screen, function () {
+				var mousePos = getMousePos(Selector, event, "mousemove");
+				game.mouseX = mousePos.x;
+				game.mouseY = mousePos.y;
 
-			if (game.mousehide == false) {
-				if (mouseCollision()) {
-					Selector.style.cursor = "pointer";
-				} else {
-					Selector.style.cursor = "auto";
+				if (game.mousehide == false) {
+					if (mouseCollision()) {
+						Selector.style.cursor = "pointer";
+					} else {
+						Selector.style.cursor = "auto";
+					}
 				}
-			}
+			});
 		});
 
 		Selector.addEventListener("mouseout", function () {
-			game.mouseX = -1;
-			game.mouseY = -1;
+			screen.mouseX = -1;
+			screen.mouseY = -1;
 		});
 
 		Selector.addEventListener("mousedown", function () {
-			game.mousebutton = false;
-			game.mousestate = true;
+			screen.mousebutton = false;
+			screen.mousestate = true;
 		});
 
 		Selector.addEventListener("mouseup", function () {
-			game.mousestate = false;
+			screen.mousestate = false;
 		});
 
 		// Mobile Device
 		Selector.addEventListener("touchstart", function () {
-			game.mousebutton = false;
-			game.mousestate = true;
+			screen.mousebutton = false;
+			screen.mousestate = true;
 		});
 
 		Selector.addEventListener("touchend", function () {
-			game.mousestate = false;
+			screen.mousestate = false;
 		});
 
 		Selector.addEventListener("touchmove", function (event) {
 			event.preventDefault();
-			game.mousebutton = false;
-			game.mousestate = true;
 
-			var mousePos = getMousePos(Selector, event, "touchmove");
-			game.mouseX = mousePos.x;
-			game.mouseY = mousePos.y;
+			withScreen(screen, function () {
+				game.mousebutton = false;
+				game.mousestate = true;
 
+				var mousePos = getMousePos(Selector, event, "touchmove");
+				game.mouseX = mousePos.x;
+				game.mouseY = mousePos.y;
+			});
 		}, false);
 
-		game.mouseX = -1;
-		game.mouseY = -1;
-		game.mousebutton = false;
-		game.mousestate = false;
+		screen.mouseX = -1;
+		screen.mouseY = -1;
+		screen.mousebutton = false;
+		screen.mousestate = false;
 	}
 
 	// Mouse - Returns the actual mouse 'x' position (in pixels) on the current screen.
@@ -919,10 +1132,27 @@
 		return n.length >= width ? n : new Array(width - n.length + 1).join(z) + n;
 	}
 
-	window.requestAnimationFrame = window.requestAnimationFrame ||
+	// Historical game loops call the global functions (clearScreen,
+	// displayText, screenWidth...) without naming a screen, then
+	// re-register themselves with requestAnimationFrame(loop).
+	// Remember which screen was current when the loop registered, and
+	// restore it while the loop runs: several loops on several canvases
+	// then each draw on their own screen, with no code change.
+	var nativeRequestAnimationFrame = window.requestAnimationFrame ||
 		window.mozRequestAnimationFrame ||
 		window.webkitRequestAnimationFrame ||
 		window.msRequestAnimationFrame;
+
+	if (nativeRequestAnimationFrame) {
+		window.requestAnimationFrame = function (callback) {
+			var screen = game;
+			return nativeRequestAnimationFrame.call(window, function (timestamp) {
+				return withScreen(screen, function () {
+					return callback(timestamp);
+				});
+			});
+		};
+	}
 
 	// Definie gamepad
 	window.KEYPAD_LT = 6;
@@ -1036,6 +1266,7 @@
 
 	//Screen
 	window.openScreen = openScreen;
+	window.useScreen = useScreen;
 	window.clearScreen = clearScreen;
 	window.screenWidth = screenWidth;
 	window.screenHeight = screenHeight;
