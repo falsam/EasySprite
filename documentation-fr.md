@@ -6,6 +6,8 @@ EasySprite.js est un framework JavaScript léger pour créer des jeux et des ani
 
 Depuis la version 2.1.0, **plusieurs écrans indépendants peuvent coexister sur la même page** — par exemple plusieurs animations dans le flux d'un blog — chacun avec son canvas, ses sprites et sa boucle, sans se gêner.
 
+Un add-on séparé, `EasySpriteParticles.js` (version 1.0.0), ajoute un **système de particules** : chargez-le après `EasySprite.js` pour disposer des fonctions `emitterCreate()`, `particleRate()`, `emitterPlay()` et leurs compagnes, documentées à la fin de la référence des fonctions.
+
 ## Installation
 
 Copiez `EasySprite.js` à côté de votre page et chargez-le avant votre code :
@@ -657,6 +659,110 @@ displayText(rPad(score, 6), 10, 30);  // "1200" -> "120000"
 ```
 
 
+### Add-on particules (EasySpriteParticles.js)
+
+
+#### `emitterCreate(emitter, [type], [sprite], [width], [height])`
+
+Crée un émetteur de particules nommé `emitter` sur l'écran courant, dans sa map d'émetteurs. `type` vaut `"box"` par défaut : les particules naissent au hasard dans un rectangle de `width` × `height` pixels centré sur la position de jeu ; avec `"point"`, elles naissent exactement à cette position. `sprite` est un objet sprite, un nom de fichier image (PNG transparent recommandé), ou `""` pour des cercles colorés. Recréer un nom existant remplace l'émetteur. Renvoie l'émetteur. Cette fonction et les suivantes appartiennent à l'add-on `EasySpriteParticles.js`, à charger après `EasySprite.js`.
+
+```js
+emitterCreate("feu", "point");
+emitterCreate("neige", "box", "", 800, 6);
+emitterCreate("etoiles", "box", "assets/image/star_particle.png", 800, 6);
+```
+
+
+#### `particleRate(emitter, rate)`
+
+Règle le taux d'émission de l'émetteur, en particules par seconde. `0` arrête les naissances sans tuer les particules vivantes.
+
+```js
+particleRate("feu", 220);
+```
+
+
+#### `particleTimeToLife(emitter, lifeTime)`
+
+Règle la durée de vie de chaque particule, en millisecondes. En fin de vie, la particule est supprimée de la liste ; l'émetteur en crée de nouvelles selon son taux d'émission.
+
+```js
+particleTimeToLife("feu", 1400);
+```
+
+
+#### `particleSpeedRange(emitter, vxMin, vyMin, [vxMax], [vyMax])`
+
+Chaque particule reçoit une vitesse aléatoire entre `vxMin` et `vxMax` horizontalement et entre `vyMin` et `vyMax` verticalement, en pixels par seconde. Sans `vxMax`/`vyMax`, la vitesse est fixe. Les vitesses négatives vont vers la gauche et vers le haut.
+
+```js
+particleSpeedRange("feu", -25, -150, 25, -70);
+```
+
+
+#### `particleSizeRange(emitter, minimum, [maximum])`
+
+Chaque particule reçoit une taille aléatoire entre `minimum` et `maximum` pixels (`maximum` vaut `minimum` par défaut). Pour un cercle, c'est son diamètre ; pour un sprite, sa largeur, la hauteur gardant les proportions de l'image.
+
+```js
+particleSizeRange("feu", 3, 11);
+```
+
+
+#### `particleRotateRange(emitter, minimum, [maximum])`
+
+Chaque particule reçoit une rotation aléatoire entre `minimum` et `maximum` degrés (`maximum` vaut `minimum` par défaut). Visible surtout avec des particules sprite.
+
+```js
+particleRotateRange("etoiles", 0, 360);
+```
+
+
+#### `particleColorsRange(emitter, color1, [color2], [numberOfcolor])`
+
+Construit l'échantillon de couleurs de l'émetteur : `numberOfcolor` couleurs (1 par défaut) réparties régulièrement entre `color1` et `color2` (`color1` par défaut), au format `rgba()`. Chaque particule tire une couleur de l'échantillon et s'estompe progressivement jusqu'à la fin de sa vie. Pour une particule sprite, seul le canal alpha compte : l'image garde ses couleurs, ses pixels transparents restent invisibles.
+
+```js
+particleColorsRange("feu", "rgba(255,200,60,0.9)", "rgba(200,30,0,0)", 8);
+```
+
+
+#### `particleGravity(emitter, gravity)`
+
+Applique une gravité à l'émetteur, en pixels par seconde carrée. Positive, elle tire les particules vers le bas ; négative, elle les accélère vers le haut, comme des flammes.
+
+```js
+particleGravity("fontaine", 520);
+```
+
+
+#### `emitterPlay(emitter, [x], [y])`
+
+À appeler à chaque frame, dans la boucle : émet les nouvelles particules à la position `x`, `y` (0, 0 par défaut), met à jour les particules vivantes (âge, gravité, déplacement) et les dessine sur l'écran courant. Renvoie le nombre de particules vivantes, ou `false` si l'émetteur est inconnu. Le système est indépendant du framerate : taux, durées et vitesses sont en secondes et millisecondes.
+
+```js
+emitterPlay("feu", 400, 560);
+```
+
+
+#### `emitterScroll(emitter, x, y)`
+
+Décale toutes les particules vivantes de l'émetteur de `x`, `y` pixels, par exemple quand la caméra défile. Renvoie l'émetteur, ou `false` s'il est inconnu.
+
+```js
+emitterScroll("neige", -2, 0);
+```
+
+
+#### `emitterRemove(emitter)`
+
+Supprime l'émetteur de la map de l'écran courant, avec ses particules vivantes. Renvoie `true` si l'émetteur existait, `false` sinon. Le nom peut être recréé ensuite. Pour un arrêt en douceur, réglez d'abord `particleRate(emitter, 0)` et supprimez l'émetteur quand `emitterPlay()` renvoie 0.
+
+```js
+emitterRemove("explosion");
+```
+
+
 ## Propriétés d'un sprite
 
 En plus des fonctions, un sprite expose ces propriétés, lisibles et pour la plupart modifiables directement :
@@ -689,11 +795,13 @@ En plus des fonctions, un sprite expose ces propriétés, lisibles et pour la pl
 
 `openScreen()` renvoie l'instance de l'écran. Elle porte, en méthodes liées à cet écran, les fonctions qui dépendent d'un écran :
 
-`FPS()`, `clearScreen()`, `screenWidth()`, `screenHeight()`, `centerScreen()`, `resizeScreen()`, `debugScreen()`, `createSprite()`, `loadSprite()`, `displaySprite()`, `scrollSprite()`, `debugSprite()`, `startDrawing()`, `stopDrawing()`, `displayText()`, `initMouse()`, `mouseButton()`, `mouseState()`, `mouseX()`, `mouseY()`, `initKeyboard()`, `keyboardPushed()`, `keyboardReleased()`, `initGamepad()`, `keypadPushed()`.
+`FPS()`, `clearScreen()`, `screenWidth()`, `screenHeight()`, `centerScreen()`, `resizeScreen()`, `debugScreen()`, `createSprite()`, `loadSprite()`, `displaySprite()`, `scrollSprite()`, `debugSprite()`, `startDrawing()`, `stopDrawing()`, `displayText()`, `initMouse()`, `mouseButton()`, `mouseState()`, `mouseX()`, `mouseY()`, `initKeyboard()`, `keyboardPushed()`, `keyboardReleased()`, `initGamepad()`, `keypadPushed()`, `emitterCreate()`, `particleRate()`, `particleTimeToLife()`, `particleSpeedRange()`, `particleSizeRange()`, `particleRotateRange()`, `particleColorsRange()`, `particleGravity()`, `emitterPlay()`, `emitterScroll()`, `emitterRemove()`.
+
+Les méthodes de particules (`emitterCreate()`, `emitterPlay()`…) n'existent sur l'instance que si l'add-on `EasySpriteParticles.js` est chargé.
 
 Plus `ecran.activate()`, qui rend cet écran courant pour les fonctions globales. Les fonctions qui ne concernent qu'un sprite (`anchorSprite()`, `clipSprite()`, `rotateSprite()`…) restent globales, de même que le son et les utilitaires.
 
-Propriétés lisibles de l'instance : `ecran.canvas` (identifiant), `ecran.element` (le canvas HTML), `ecran.context` (son contexte 2D), `ecran.x`, `ecran.y`, `ecran.width`, `ecran.height`, et `ecran.inputs` (sprites cliquables de cet écran).
+Propriétés lisibles de l'instance : `ecran.canvas` (identifiant), `ecran.element` (le canvas HTML), `ecran.context` (son contexte 2D), `ecran.x`, `ecran.y`, `ecran.width`, `ecran.height`, `ecran.inputs` (sprites cliquables de cet écran) et, avec l'add-on particules, `ecran.emitters` (sa map d'émetteurs, par nom).
 
 ## Constantes
 
@@ -842,6 +950,41 @@ function boucle() {
 }
 ```
 
+### Particules : pluie d'étoiles et feu
+
+Avec l'add-on `EasySpriteParticles.js` chargé après `EasySprite.js`. L'exemple complet est le fichier `13 - Particle System.html` du dépôt.
+
+```js
+openScreen("game", 0, 0, 800, 600);
+initMouse();
+
+// Pluie d'étoiles : émetteur boîte sur toute la largeur, image PNG transparente
+emitterCreate("etoiles", "box", "assets/image/star_particle.png", 800, 6);
+particleRate("etoiles", 70);
+particleTimeToLife("etoiles", 5200);
+particleSpeedRange("etoiles", -20, 30, 20, 80);
+particleSizeRange("etoiles", 10, 34);
+particleRotateRange("etoiles", 0, 360);
+particleColorsRange("etoiles", "rgba(255,255,255,1)", "rgba(255,255,255,0.25)", 4);
+
+// Feu : émetteur point, cercles colorés
+emitterCreate("feu", "point");
+particleRate("feu", 220);
+particleTimeToLife("feu", 1400);
+particleSpeedRange("feu", -25, -150, 25, -70);
+particleSizeRange("feu", 3, 11);
+particleColorsRange("feu", "rgba(255,200,60,0.9)", "rgba(200,30,0,0)", 8);
+particleGravity("feu", -60);
+
+function boucle() {
+  clearScreen("#0b1020");
+  emitterPlay("etoiles", 400, -6);
+  emitterPlay("feu", 400, 575);
+  requestAnimationFrame(boucle);
+}
+boucle();
+```
+
 ## Notes et limites
 
 - `displaySprite(sprite)` sans coordonnées applique la vélocité à chaque appel ; avec des coordonnées, la vélocité n'est pas appliquée.
@@ -851,7 +994,8 @@ function boucle() {
 - `resumeSound()` redémarre le son depuis le début ; pour reprendre après `pauseSound()` à la même position, utilisez `playSound()`.
 - Le son repose sur Howler.js, intégré au fichier ; l'objet renvoyé par `loadSound()` est un objet Howl de Howler, dont l'API complète n'est pas documentée ici.
 - Les codes de touches sont les `keyCode` historiques du navigateur.
+- Add-on particules : chaque écran possède sa propre map d'émetteurs, le même nom peut donc exister sur plusieurs canvas. Un émetteur inconnu fait renvoyer `false` aux fonctions de réglage et d'exécution, sans erreur. Plafond de sécurité : 10 000 particules vivantes par émetteur.
 
 ## Licence
 
-EasySprite.js est distribué sous licence MIT. Il intègre Howler.js (GoldFire Studios), également sous licence MIT.
+EasySprite.js et son add-on EasySpriteParticles.js sont distribués sous licence MIT. EasySprite.js intègre Howler.js (GoldFire Studios), également sous licence MIT.
